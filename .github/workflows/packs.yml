@@ -25,7 +25,7 @@ jobs:
         env:
           ONLY: ${{ inputs.only }}
         run: |
-          node tools/plan.mjs 10 > plan.json
+          node tools/plan.mjs 20 > plan.json
           if [ -n "$ONLY" ]; then
             node -e '
               const p = JSON.parse(require("fs").readFileSync("plan.json","utf8"));

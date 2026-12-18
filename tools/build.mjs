@@ -45,7 +45,7 @@ for await (const raw of rl) {
   const c = center(f.geometry);
   if (!c) continue;
   elements.push([type, oid, r5(c[0]), r5(c[1]), tags]);
-  if (!tags.place) cells.add(Math.floor(c[0] * 2) * 1000 + Math.floor(c[1] * 2));
+  cells.add(Math.floor(c[0] * 2) * 1000 + Math.floor(c[1] * 2));
 }
 const pack = { v: 1, id, iso: iso.split(','), built: new Date().toISOString().slice(0, 10), cells: [...cells].sort((a, b) => a - b), elements };
 fs.writeFileSync(out, JSON.stringify(pack));
