@@ -1,0 +1,98 @@
+name: Build place packs
+# Monthly: one pack per country (Geofabrik extracts of OpenStreetMap, ODbL),
+# published to the release "latest" that the app downloads from.
+on:
+  schedule:
+    - cron: '0 3 2 * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Optional comma-separated Geofabrik ids to build (test run)'
+        default: ''
+permissions:
+  contents: write
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: plan
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          node tools/plan.mjs 10 > plan.json
+          if [ -n "$ONLY" ]; then
+            node -e '
+              const p = JSON.parse(require("fs").readFileSync("plan.json","utf8"));
+              const want = new Set(process.env.ONLY.split(","));
+              const items = p.include.flatMap(c => JSON.parse(c.items)).filter(i => want.has(i.id));
+              require("fs").writeFileSync("plan.json", JSON.stringify({ include: [{ chunk: 0, items: JSON.stringify(items) }] }));'
+          fi
+          echo "matrix=$(cat plan.json)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+      - name: Build packs
+        env:
+          ITEMS: ${{ matrix.items }}
+        run: |
+          mkdir -p out
+          echo "$ITEMS" | node -e 'for (const i of JSON.parse(require("fs").readFileSync(0,"utf8"))) console.log([i.id, i.iso.join(","), i.url].join(" "))' > list.txt
+          while read -r id iso url; do
+            echo "::group::$id"
+            name=$(echo "$id" | tr '/' '-')
+            if curl -sSfL --retry 3 -o in.osm.pbf "$url" \
+              && osmium tags-filter in.osm.pbf nwr/religion=muslim nwr/building=mosque nwr/diet:halal nwr/amenity=community_centre nwr/office n/place=city,town,village -o f.osm.pbf --overwrite \
+              && osmium export f.osm.pbf -f geojsonseq --add-unique-id=type_id -o f.geojsonseq --overwrite \
+              && node tools/build.mjs f.geojsonseq "out/$name.json" "$name" "$iso"; then
+              gzip -9 -f "out/$name.json"
+            else
+              echo "::warning::$id failed"
+            fi
+            rm -f in.osm.pbf f.osm.pbf f.geojsonseq
+            echo "::endgroup::"
+          done < list.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packs-${{ matrix.chunk }}
+          path: out/
+  publish:
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: packs
+          merge-multiple: true
+      - name: Publish release ("latest", or "test" for a partial run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.only != '' && 'test' || 'latest' }}
+        run: |
+          node tools/index.mjs packs
+          ls packs/*.json.gz | wc -l
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" packs/*.json.gz packs/index.json --title "Place packs $(date -u +%Y-%m-%d)" \
+            --notes "Mosques, prayer rooms, Islamic centres and schools, halal food and towns, per country. Data © OpenStreetMap contributors, ODbL 1.0 (via Geofabrik)."
