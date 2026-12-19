@@ -55,20 +55,31 @@ jobs:
         run: |
           mkdir -p out
           echo "$ITEMS" | node -e 'for (const i of JSON.parse(require("fs").readFileSync(0,"utf8"))) console.log([i.id, i.iso.join(","), i.url].join(" "))' > list.txt
-          while read -r id iso url; do
-            echo "::group::$id"
+          # Geofabrik refuses bursts of connections: start the chunks apart and retry patiently.
+          sleep $(( ${{ matrix.chunk }} * 20 ))
+          build_one() {
+            local id=$1 iso=$2 url=$3 name
             name=$(echo "$id" | tr '/' '-')
-            if curl -sSfL --retry 3 -o in.osm.pbf "$url" \
+            curl -sSfL --retry 8 --retry-all-errors --retry-connrefused --retry-delay 30 -o in.osm.pbf "$url" \
               && osmium tags-filter in.osm.pbf nwr/religion=muslim nwr/building=mosque nwr/diet:halal nwr/amenity=community_centre nwr/office n/place=city,town,village -o f.osm.pbf --overwrite \
               && osmium export f.osm.pbf -f geojsonseq --add-unique-id=type_id -o f.geojsonseq --overwrite \
-              && node tools/build.mjs f.geojsonseq "out/$name.json" "$name" "$iso"; then
-              gzip -9 -f "out/$name.json"
-            else
-              echo "::warning::$id failed"
-            fi
+              && node tools/build.mjs f.geojsonseq "out/$name.json" "$name" "$iso" \
+              && gzip -9 -f "out/$name.json"
+            local ok=$?
             rm -f in.osm.pbf f.osm.pbf f.geojsonseq
+            return $ok
+          }
+          : > failed.txt
+          while read -r id iso url; do
+            echo "::group::$id"
+            build_one "$id" "$iso" "$url" || echo "$id $iso $url" >> failed.txt
             echo "::endgroup::"
           done < list.txt
+          # One more pass for the ones that failed, after a pause.
+          if [ -s failed.txt ]; then sleep 120; fi
+          while read -r id iso url; do
+            build_one "$id" "$iso" "$url" || echo "::warning::$id failed"
+          done < failed.txt
       - uses: actions/upload-artifact@v4
         with:
           name: packs-${{ matrix.chunk }}
@@ -91,6 +102,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.only != '' && 'test' || 'latest' }}
         run: |
+          # A country that failed this month keeps last month's pack.
+          if [ "$TAG" = latest ]; then
+            mkdir -p prev && gh release download latest -D prev -p '*.json.gz' -p '*.meta.json' || true
+            for f in prev/*; do [ -e "packs/$(basename "$f")" ] || cp "$f" packs/; done
+          fi
           node tools/index.mjs packs
           ls packs/*.json.gz | wc -l
           gh release delete "$TAG" --yes --cleanup-tag || true
