@@ -9,10 +9,15 @@ on:
       only:
         description: 'Optional comma-separated Geofabrik ids to build (test run)'
         default: ''
+      reindex:
+        description: 'Only rewrite index.json of the latest release from its packs (no build)'
+        type: boolean
+        default: false
 permissions:
   contents: write
 jobs:
   plan:
+    if: ${{ !inputs.reindex }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -114,3 +119,18 @@ jobs:
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" packs/*.json.gz packs/index.json --title "Place packs $(date -u +%Y-%m-%d)" \
             --notes "Mosques, prayer rooms, Islamic centres and schools, halal food and towns, per country. Data © OpenStreetMap contributors, ODbL 1.0 (via Geofabrik)."
+  reindex:
+    if: ${{ inputs.reindex }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Rewrite index.json of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p packs && gh release download latest -D packs -p '*.json.gz'
+          node tools/index.mjs packs
+          gh release upload latest packs/index.json --clobber
