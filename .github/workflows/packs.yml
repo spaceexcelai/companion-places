@@ -14,6 +14,7 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -85,8 +86,9 @@ jobs:
           name: packs-${{ matrix.chunk }}
           path: out/
   publish:
-    needs: build
-    if: always()
+    needs: [plan, build]
+    # Publish whatever was built, but never replace the packs when nothing ran.
+    if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

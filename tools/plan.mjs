@@ -2,8 +2,20 @@
 // splits them into balanced chunks for the build matrix.
 // Usage: node tools/plan.mjs <chunks>  -> prints JSON {include:[{chunk, items}]}
 const chunks = Number(process.argv[2] ?? 8);
-const res = await fetch('https://download.geofabrik.de/index-v1-nogeom.json');
-const index = await res.json();
+// Geofabrik can refuse connections for a while: retry with growing pauses.
+let index;
+for (let i = 0; ; i++) {
+  try {
+    const res = await fetch('https://download.geofabrik.de/index-v1-nogeom.json');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    index = await res.json();
+    break;
+  } catch (e) {
+    if (i >= 7) throw e;
+    console.error(`index: ${e.message}, retrying`);
+    await new Promise((r) => setTimeout(r, 30_000 * (i + 1)));
+  }
+}
 const items = index.features
   .map((f) => f.properties)
   .filter((p) => p['iso3166-1:alpha2'] && p.urls?.pbf)
